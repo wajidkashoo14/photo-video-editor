@@ -7,10 +7,11 @@ import { Button, Field, IconButton, NumberInput, Progress, Select, Spinner, Togg
 import { FrameCompare } from "@/components/video/FrameCompare";
 import { VIDEO_TYPES, classifyFile } from "@/config/app";
 import { db } from "@/lib/db";
+import { verdict } from "@/lib/quality";
 import { usePageActivity } from "@/lib/hooks";
 import { cn, downloadBlob, formatBytes, guardUnload, safeName, uid } from "@/lib/utils";
 import {
-  CODECS, DEFAULT_COMPRESS, GOALS, codecName, compressVideo, encodableCodecs, measureQuality, planCompression, probeVideo, verdict,
+  CODECS, DEFAULT_COMPRESS, GOALS, codecName, compressVideo, encodableCodecs, measureQuality, planCompression, probeVideo,
   type CodecId, type CompressResult, type CompressSettings, type QualityReport, type VideoProbe,
 } from "@/lib/video/compress";
 
@@ -367,7 +368,7 @@ function Row({ it, onCancel, onRemove, onRetry, onSave, onCompare }: { it: Item;
                 <span className="font-medium">{formatBytes(it.file.size)} → {formatBytes(d.result.blob.size)}</span>
                 <span className="ml-2 rounded bg-success/15 px-1.5 py-0.5 font-mono text-[11px] text-success">−{Math.round((1 - d.result.blob.size / it.file.size) * 100)}%</span>
                 <span className="ml-2 text-[11px] text-muted">
-                  {CODECS.find((c) => c.id === d.settings.codec)?.label} · {d.result.width}×{d.result.height} · audio {d.result.audio === "none" ? "removed" : d.result.audio} · {Math.max(1, Math.round(d.result.seconds))} s{it.probe ? ` (${(it.probe.duration / d.result.seconds).toFixed(1)}× real time)` : ""}
+                  {CODECS.find((c) => c.id === d.settings.codec)?.label} · {d.result.width}×{d.result.height} · {d.result.audio !== "none" ? `audio ${d.result.audio}` : it.probe && !it.probe.audio ? "no audio" : "audio removed"} · {Math.max(1, Math.round(d.result.seconds))} s{it.probe ? ` (${(it.probe.duration / d.result.seconds).toFixed(1)}× real time)` : ""}
                 </span>
               </p>
               {d.quality && q && (

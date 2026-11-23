@@ -1,6 +1,6 @@
 "use client";
 
-import { Clapperboard, Image as ImageIcon, Package, Sparkles } from "lucide-react";
+import { Clapperboard, Image as ImageIcon, ImageDown, Minimize2, Package, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { Page } from "@/components/AppShell";
 import { ProjectGrid, useNewProject } from "@/components/ProjectGrid";
@@ -15,12 +15,14 @@ export default function Home() {
   ];
   const links = [
     { title: "Product Studio", desc: "Batch cut-outs for marketplaces", icon: Package, href: "/product" },
+    { title: "Compress Photo", desc: "Smaller photos, no visible loss", icon: ImageDown, href: "/compress-photo" },
+    { title: "Compress Video", desc: "Smaller videos, no visible loss", icon: Minimize2, href: "/compress" },
     { title: "AI Tools", desc: "Background removal and more", icon: Sparkles, href: "/ai" },
   ];
   const tile = "flex items-center gap-3 rounded-xl border border-line bg-panel p-4 text-left transition-colors hover:border-accent/60 hover:bg-panel-2";
   return (
     <Page title={`Welcome to ${APP_NAME}`} subtitle={APP_TAGLINE}>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
         {tiles.map((t) => (
           <button key={t.title} className={tile} onClick={t.onClick}>
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent"><t.icon size={19} /></span>

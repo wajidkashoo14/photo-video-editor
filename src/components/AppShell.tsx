@@ -1,6 +1,6 @@
 "use client";
 
-import { Clapperboard, Download, FolderOpen, Home, Image as ImageIcon, LayoutTemplate, Minimize2, Package, Palette, Settings, Sparkles } from "lucide-react";
+import { Clapperboard, Download, FolderOpen, Home, Image as ImageIcon, ImageDown, LayoutTemplate, Minimize2, Package, Palette, Settings, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
@@ -13,6 +13,7 @@ const NAV = [
   { href: "/projects", label: "My Projects", icon: FolderOpen },
   { href: "/photo", label: "Photo Editor", icon: ImageIcon },
   { href: "/video", label: "Video Editor", icon: Clapperboard },
+  { href: "/compress-photo", label: "Compress Photo", icon: ImageDown },
   { href: "/compress", label: "Compress Video", icon: Minimize2 },
   { href: "/ai", label: "AI Tools", icon: Sparkles },
   { href: "/product", label: "Product Studio", icon: Package },
@@ -47,7 +48,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         </Link>
         <ul className="flex flex-col gap-0.5">
           {NAV.map((n) => {
-            const active = n.href === "/" ? path === "/" : path.startsWith(n.href);
+            // Whole path segments only, so /compress does not light up on /compress-photo.
+            const active = path === n.href || (n.href !== "/" && path.startsWith(`${n.href}/`));
             return (
               <li key={n.href}>
                 <Link

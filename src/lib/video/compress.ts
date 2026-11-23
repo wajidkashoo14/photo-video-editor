@@ -25,6 +25,7 @@ import {
   type DiscardedTrack,
   type VideoCodec,
 } from "mediabunny";
+import { ssim } from "@/lib/quality";
 import { makeCanvas } from "@/lib/utils";
 
 export type Goal = "lossless" | "balanced" | "smallest" | "size";
@@ -336,35 +337,6 @@ export interface QualityReport {
 }
 
 /**
- * Mean structural similarity of two equally sized RGBA images, on luma, with 8×8 windows every
- * 4 px (Wang et al. 2004 with a box window instead of a Gaussian).
- */
-export function ssim(a: Uint8ClampedArray, b: Uint8ClampedArray, w: number, h: number): number {
-  const n = w * h;
-  const ya = new Float32Array(n), yb = new Float32Array(n);
-  for (let i = 0, j = 0; i < n; i++, j += 4) {
-    ya[i] = 0.299 * a[j] + 0.587 * a[j + 1] + 0.114 * a[j + 2];
-    yb[i] = 0.299 * b[j] + 0.587 * b[j + 1] + 0.114 * b[j + 2];
-  }
-  const C1 = (0.01 * 255) ** 2, C2 = (0.03 * 255) ** 2, W = 8, N = W * W;
-  let sum = 0, count = 0;
-  for (let y = 0; y + W <= h; y += 4)
-    for (let x = 0; x + W <= w; x += 4) {
-      let sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
-      for (let yy = y; yy < y + W; yy++)
-        for (let i = yy * w + x, end = i + W; i < end; i++) {
-          const p = ya[i], q = yb[i];
-          sa += p; sb += q; saa += p * p; sbb += q * q; sab += p * q;
-        }
-      const ma = sa / N, mb = sb / N;
-      const va = saa / N - ma * ma, vb = sbb / N - mb * mb, cov = sab / N - ma * mb;
-      sum += ((2 * ma * mb + C1) * (2 * cov + C2)) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
-      count++;
-    }
-  return count ? sum / count : 1;
-}
-
-/**
  * Reads a region of a decoded frame. The frame is copied into `scratch`, a canvas kept in CPU
  * memory (willReadFrequently), because reading pixels back from the decoder's GPU canvas on every
  * sample is slow and makes the browser warn.
@@ -413,12 +385,4 @@ export async function measureQuality(original: Blob, compressed: Blob, signal: A
     a.dispose();
     b.dispose();
   }
-}
-
-/** Plain-language reading of an SSIM score. A rule of thumb, not a guarantee: the comparison view is the final judge. */
-export function verdict(score: number): { label: string; tone: "good" | "warn" | "bad" } {
-  if (score >= 0.98) return { label: "No visible difference expected", tone: "good" };
-  if (score >= 0.95) return { label: "Very close: differences only up close", tone: "good" };
-  if (score >= 0.9) return { label: "Some softening visible up close", tone: "warn" };
-  return { label: "Visible quality loss", tone: "bad" };
 }

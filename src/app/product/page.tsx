@@ -11,7 +11,7 @@ import { useClientValue, usePageActivity } from "@/lib/hooks";
 import { photoProjectFromImage } from "@/lib/photo/create";
 import { MARKET_PRESETS } from "@/lib/presets";
 import { DEFAULT_STUDIO, STUDIO_BACKGROUNDS, composeProduct, cutOutProduct, type Cutout, type StudioSettings } from "@/lib/product";
-import { canvasToBlob, cn, downloadBlob, guardUnload, safeName, uid } from "@/lib/utils";
+import { canvasToBlob, cn, downloadBlob, guardUnload, hasFolderPicker, pickFolder, safeName, uid, writeToFolder } from "@/lib/utils";
 
 interface Item {
   id: string;
@@ -25,8 +25,6 @@ interface Item {
   preview?: string;
 }
 
-type DirPicker = () => Promise<FileSystemDirectoryHandle>;
-const hasDirectoryPicker = () => "showDirectoryPicker" in window;
 
 export default function ProductStudioPage() {
   const router = useRouter();
@@ -126,11 +124,8 @@ export default function ProductStudioPage() {
     if (!ready.length) return;
     let dir: FileSystemDirectoryHandle | null = null;
     if (toFolder) {
-      try {
-        dir = await (window as unknown as { showDirectoryPicker: DirPicker }).showDirectoryPicker();
-      } catch {
-        return; // picker dismissed
-      }
+      dir = await pickFolder();
+      if (!dir) return; // picker dismissed
     }
     setExporting({ done: 0, total: ready.length });
     const release = guardUnload(); // the remaining files would be lost with the tab
@@ -138,9 +133,7 @@ export default function ProductStudioPage() {
       for (let i = 0; i < ready.length; i++) {
         const { blob, filename } = await render(ready[i]);
         if (dir) {
-          const w = await (await dir.getFileHandle(filename, { create: true })).createWritable();
-          await w.write(blob);
-          await w.close();
+          await writeToFolder(dir, filename, blob);
         } else {
           downloadBlob(blob, filename);
           await new Promise((r) => setTimeout(r, 350)); // browsers drop downloads fired in the same tick
@@ -167,7 +160,7 @@ export default function ProductStudioPage() {
 
   const ready = items.filter((i) => i.cutout).length;
   const pending = items.filter((i) => i.status === "queued" || i.status === "working").length;
-  const canPickFolder = useClientValue(hasDirectoryPicker, false);
+  const canPickFolder = useClientValue(hasFolderPicker, false);
   const set = (p: Partial<StudioSettings>) => setS((cur) => ({ ...cur, ...p }));
 
   return (

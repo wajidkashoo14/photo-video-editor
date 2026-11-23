@@ -1,11 +1,11 @@
 # CreateStudio: development progress
 
-Last updated: 18 November 2026
+Last updated: 23 November 2026
 
 ## Where things stand
 
 The local-first product is built and has been checked in a real browser:
-- the Photo Editor, Video Editor, Compress Video and Product Studio;
+- the Photo Editor, Video Editor, Compress Photo, Compress Video and Product Studio;
 - AI Tools, Templates, Brand Kit, Projects, Export History and Settings.
 
 Everything runs in the browser. Projects and media are stored in IndexedDB. Video is encoded with WebCodecs. Background removal runs on-device. The server has one job: it holds the optional cloud AI key behind four API routes.
@@ -16,7 +16,7 @@ Accounts, a server database and cloud sync are **not built yet**. The target sch
 | --- | --- |
 | `npm run typecheck` | 0 errors |
 | `npm run lint` | 0 problems |
-| `npm run build` | passes; 12 static routes, 4 dynamic API routes |
+| `npm run build` | passes; 13 static routes, 4 dynamic API routes |
 | Automated test suite | none yet; see [Testing](README.md#testing) |
 
 The name "CreateStudio" comes from `NEXT_PUBLIC_APP_NAME` (default in `src/config/app.ts`), so the product can be renamed without code changes.
@@ -103,6 +103,55 @@ The name "CreateStudio" comes from `NEXT_PUBLIC_APP_NAME` (default in `src/confi
   - 1280×720 MP4 with AVC video and stereo AAC;
   - 1280×720 WebM with VP9 and Opus: 4.02 s, 120 frames encoded in 2.6 s, with source footage present on both sides of a split and the title alone after the footage ends.
 
+### Compress Photo (`/compress-photo`)
+Shrinks photos on the device with no visible loss, and proves it before you download. The work runs in a Web Worker (`src/lib/photo/compress.worker.ts`), one photo at a time, so the page stays responsive.
+- ✅ Batch queue, as in Compress Video: photos are read and compressed in list order, with progress, cancel, retry with the current settings, and remove. A summary line totals the saving.
+- ✅ The real format is read from the file's header, not its name: JPEG, PNG, WebP, AVIF or BMP. HEIC, found by name or by content, gets advice on converting it. GIFs, animated images and photos over 64 megapixels are refused with the reason.
+- ✅ Goals. A search finds the lowest encoder quality that meets every target, measured with SSIM:
+
+  | Goal | Luma, mean | Luma, lowest 5% of 32-px areas | Colour (half resolution), lowest 5% | Lowest quality used |
+  | --- | --- | --- | --- | --- |
+  | Visually lossless (default) | 0.985 | 0.95 | 0.85 | 80 |
+  | Balanced | 0.97 | 0.92 | 0.80 | 65 |
+  | Smallest | 0.95 | 0.88 | 0.75 | 45 |
+
+  **Target size**, in kB of 1,000 bytes, takes the highest quality that fits, down to 50, then a smaller picture, for up to 4 rounds. If the photo already looks identical at a smaller size, the smaller file is used.
+- ✅ The search runs on the whole picture up to 1.6 megapixels. Larger pictures are searched on a mosaic of 16 tiles of 256 px, chosen across the picture's range of detail, with flat areas skipped. The result is then checked over every pixel of the full picture, in strips, and the quality is raised by 3 (up to twice) if any target is missed.
+- ✅ Output format: the original's by default (BMP becomes PNG), or JPEG, WebP or PNG. AVIF is offered only where the browser can encode it (Chrome can't). A lossless source converted to WebP also tries lossless WebP and keeps the smaller file.
+- ✅ Small coloured text and lines (screenshots, charts, interfaces). JPEG and lossy WebP keep one colour per 2×2 pixels, which makes such detail paler while SSIM barely moves. Before encoding, the worker counts the 32-px areas where at least 5% of 2×2 blocks hold colour differing from the block's average by more than 32 per pixel. A picture with at least 3% of such areas has fine colour:
+  - as WebP with Visually lossless, or with a target size that it fits, it is saved without loss;
+  - otherwise the result says "Small coloured text and lines look paler", and how to keep them exact.
+- ✅ Colour: decoding uses the browser's colour management. Wide-gamut photos (Display P3, Adobe RGB, CMYK and the like) are kept in Display P3 with the profile embedded; sRGB stays sRGB.
+- ✅ EXIF rotation is applied to the pixels, so the photo stays upright everywhere. Camera details and location (EXIF, XMP) are removed, and the row says so.
+- ☑️ Sources above 8 bits per channel are saved at 8, with a note.
+- ✅ Optional maximum size (4K, 2560, Full HD, 1280). It never upscales.
+- ✅ Never a bigger file. A quality goal must save at least 3%; a target size accepts any saving. Otherwise the original is kept, with a tip, for example WebP for PNG photos.
+- ✅ **Compare**: the same before/after wipe as Compress Video, with Fit and 100%, over a checkerboard when the result is transparent.
+- ✅ Download, and an Export History entry for each saved file. ☑️ **Download all**, and **Save all to folder** where the File System Access API is available.
+- ✅ While a batch runs, closing or reloading the tab makes the browser ask first. ☑️ The batch keeps running on other pages and stops with a toast if Next drops the route; this is the Compress Video mechanism, not yet exercised on this page.
+- Calibration, on 8 real photos 1920 to 3840 px wide and 4 generated graphics (a dashboard screenshot, a line chart, a text page and a logo):
+  - SSIM over-penalises changes in noise and grain: areas scoring 0.936 and 0.862 looked the same, or nearly, at 3× zoom. So the targets use the mean and the lowest 5% of areas, not the minimum. Each goal also has a lowest quality, because SSIM barely registers banding in smooth gradients.
+  - Colour compared at full resolution penalised 4:2:0 subsampling, which is invisible in photos, so colour is compared at half resolution. That misses coloured text, hence the separate fine-colour check.
+  - Share of areas with sharp colour: dashboard screenshot 15.5%, chart 15.9%, text page with some blue links 5.0%; photos 0 to 0.05% at full size and at most 0.7% scaled to a third; large logo 0.2%. The threshold is 3%. A first rule (99th percentile of the mean colour difference per area, above 11) missed a screenshot at 10.0 while a photo reached 8.4, so it was replaced.
+- Verified outputs, on the production build in Chrome 156:
+  - **Visually lossless, same format**:
+    - 3840×2160 JPEGs: 808 KB → 603 KB (−25%, quality 89, SSIM 0.992, lowest areas 0.975), and 1.5 MB → 948 KB (−38%, quality 85);
+    - 1920×1200 JPEGs: 15% to 39% smaller; a 3840×1200 JPEG: 8% smaller;
+    - PNG photos were kept, because Chrome's PNG encoder made them larger (2.4 MB from 1.4 MB, 4.4 MB from 3.2 MB), and the tip suggested WebP.
+  - **As WebP**: the same 8 photos came out 15% to 93% smaller, all "No visible difference expected". A 1.4 MB PNG photo became 104 KB, and a 3.2 MB one 612 KB.
+  - **Balanced** and **Smallest** on the 1.5 MB photo: 648 KB (quality 76, SSIM 0.980) and 380 KB (quality 49, SSIM 0.958).
+  - **Target size 300 kB** on a 1.0 MB quality-97 JPEG: 275.5 KB, at full size and quality 78.
+  - **Up to Full HD** on a 3840×2160 JPEG: 1920×1080, 230 KB (−72%).
+  - Screenshot, a 246 KB PNG:
+    - WebP, Visually lossless: saved without loss, 106 KB (−57%), every pixel identical;
+    - JPEG: 175 KB, with the paler-colour warning; WebP Balanced: 90 KB, also with the warning;
+    - a 60 kB target: 58 KB at 1033×645, with "Without loss this picture needs 109 kB".
+  - A chart's lossless WebP was larger than its PNG, so the original was kept.
+  - Logo on transparency: 402 KB PNG → 14 KB WebP (−96%, SSIM 0.998), with the transparency kept.
+  - Display P3 photo: the P3-only red stays (254, 0, 0), the profile is embedded, and no EXIF remains. A JPEG with EXIF orientation 6 came out upright at 1000×1600.
+  - Each of these was refused with its message: HEIC by name, HEIC by content, a GIF and a text file.
+  - Cancel worked; the leave warning was on while working and off afterwards; the Export History entry had the right name and size.
+
 ### Compress Video (`/compress`)
 Shrinks existing videos on the device without changing what they look like, and proves it before you download.
 - ✅ Batch queue: add many videos; they are read and compressed one at a time, in list order. Each row has progress, cancel, retry with the current settings, and remove.
@@ -117,7 +166,7 @@ Shrinks existing videos on the device without changing what they look like, and 
   - it can be removed.
 - ✅ Never a bigger file. A result that isn't at least 3% smaller is discarded and the original is kept, with a tip for what to try instead. "Already under the target" and "target too small" are explained before any encoding.
 - ✅ Quality check: SSIM on luma over 6 frames spread across the video, compared at the output resolution on a centre region of up to 1920×1080 with no downscaling. The result is shown as a plain verdict, the mean, and the worst frame.
-- ✅ **Compare**: a before/after wipe at any moment, with Fit and 100% (real pixels).
+- ✅ **Compare**: a before/after wipe at any moment, with Fit and 100% (real pixels). The wipe viewer (`WipeCompare`) is shared with Compress Photo.
 - ✅ Download, **Download all**, and an Export History entry for each saved result.
 - ✅ HDR sources get a warning that the result may not keep HDR.
 - ✅ The batch keeps running while you use other pages, because Next keeps the route alive but hidden. Next keeps up to 3 routes, so the batch stops when a third other page is opened and this route is evicted, and a toast says how many videos were left unfinished. Closing or reloading the tab would also stop it, so while a batch runs the browser asks first.
@@ -127,7 +176,8 @@ Shrinks existing videos on the device without changing what they look like, and 
   - noisy 11.4 Mbps source at **Visually lossless**: the result would have been 11.6 MB, so the original was kept and the tip suggested HEVC or AV1, or Balanced;
   - cancel, retry, remove while reading, list order, and **Download all**;
   - work continued on another page; it stopped within 4 frames once the route was dropped;
-  - production build (`next start`): opening the Video Editor and then Compress Video logs nothing in the console, and a 3.4 MB 720p clip became 1.2 MB (−64%, SSIM 0.994, audio copied).
+  - production build (`next start`): opening the Video Editor and then Compress Video logs nothing in the console, and a 3.4 MB 720p clip became 1.2 MB (−64%, SSIM 0.994, audio copied);
+  - re-checked after the wipe viewer was shared with Compress Photo: a 692 KB VP9 clip became a 438 KB H.264 MP4 (−37%, SSIM 0.993), and Compare drew both sides at the chosen moment, with the Moment and Divider controls.
 
 ### AI
 - ✅ Adapter architecture (`src/lib/ai/server.ts`):
@@ -241,8 +291,10 @@ Browser (Next.js 16 App Router, React 19, client components)
  │   ├─ photo    Canvas 2D layer compositor + WebGL2 colour pipeline (adjustments, looks, 3D LUTs)
  │   ├─ video    Player (one media element per clip, shared clock) for preview;
  │   │           Mediabunny + WebCodecs for frame-accurate export; OfflineAudioContext mix
- │   ├─ compress probe → plan (goal, codec, audio copy or encode) → Mediabunny conversion
+ │   ├─ compress video: probe → plan (goal, codec, audio copy or encode) → Mediabunny conversion
  │   │           → SSIM check against the original; never keeps a bigger file
+ │   │           photo, in a Web Worker: read the header → colour-managed decode (sRGB or Display P3)
+ │   │           → quality search on sample tiles → encode → SSIM check over every pixel
  │   └─ product  ONNX segmentation (on-device, in a Web Worker) → alpha-only cut-out → despeckle → compose
  ├─ Storage      IndexedDB "createstudio" v1: projects | assets | exports | kv
  └─ fetch /api/ai/* ─────────────┐
@@ -274,17 +326,20 @@ src/
   app/
     layout.tsx, page.tsx (Home), globals.css
     photo/ video/                    editor routes (server pages wrapping client editors)
-    compress/ product/ ai/ templates/ brand/ exports/ projects/ settings/   pages + title layouts
+    compress-photo/ compress/ product/ ai/ templates/ brand/ exports/ projects/ settings/   pages + title layouts
     api/ai/{status,image,edit,transcribe}/route.ts                server AI endpoints
   components/
     AppShell.tsx  EditorTopBar.tsx  ProjectGrid.tsx  TextStyleEditor.tsx  ui.tsx
-    photo/  PhotoEditor.tsx  PhotoCanvas.tsx  Panels.tsx
-    video/  VideoEditor.tsx  Timeline.tsx  Inspector.tsx  FrameCompare.tsx (before/after wipe)
+    WipeCompare.tsx                  before/after wipe shared by both compressors
+    photo/  PhotoEditor.tsx  PhotoCanvas.tsx  Panels.tsx  ImageCompare.tsx
+    video/  VideoEditor.tsx  Timeline.tsx  Inspector.tsx  FrameCompare.tsx
   config/app.ts                      name, upload limits, accepted types
   lib/
     db.ts  projects.ts  assets.ts  utils.ts  hooks.ts  brand.ts  presets.ts  templates.ts  text.ts
+    quality.ts                       SSIM, shared by Compress Photo and Compress Video
     adjustments.ts  gl/adjust.ts     colour model + WebGL2 renderer + .cube parser
     photo/  types.ts render.ts actions.ts create.ts
+            format.ts (header reader)  compress.ts  compressor.ts  compress.worker.ts   Compress Photo
     video/  types.ts engine.ts player.ts media.ts export.ts subtitles.ts compress.ts
     ai/     server.ts (server-only adapter + guards)  local.ts (on-device AI)
             segment.worker.ts (background removal, off the main thread)
@@ -294,7 +349,7 @@ docs/schema.sql                      planned PostgreSQL schema
 .env.example                         every supported environment variable
 ```
 
-About 8,800 lines of TypeScript and CSS.
+About 10,600 lines of TypeScript and CSS.
 
 ## Bugs found during development
 
@@ -325,6 +380,11 @@ All fixed and re-verified unless marked open.
 | The quality check made Chrome warn about slow canvas readbacks | It read pixels from the decoder's GPU canvas for every sampled frame | Copy each region into a CPU-side canvas (`willReadFrequently`) and read that |
 | The whole tab froze for about 20 s per image during background removal (Product Studio, Photo Editor, AI Tools) | ONNX Runtime computes on the thread that calls it, and `@imgly/background-removal` was called on the page's main thread | The library runs in a dedicated worker (`segment.worker.ts`), started as a classic worker because Turbopack's worker runtime loads chunks with `importScripts` |
 | The model was described as "about 40 MB" in the UI and the docs | It is 84 MB, plus an 11 MB engine | Corrected to about 95 MB everywhere |
+| Compress Photo rated screenshots "No visible difference expected", although JPEG and lossy WebP had made their small coloured text paler | Both keep one colour per 2×2 pixels, and SSIM (luma, plus colour at half resolution) hardly registers it | A check for pixel-scale colour detail before encoding. Such pictures are saved without loss as WebP, or the result carries a warning |
+| Compress Video was highlighted in the sidebar while on Compress Photo | The active link matched any path starting with `/compress` | Match whole path segments |
+| A "No saving" result the same size as the original said "more than the original" | One wording for both cases | It says "the same as" when the sizes are equal |
+| Compress Video said "audio removed" for clips that never had audio | The label looked only at the result | It says "no audio" when the source had none |
+| Compress Photo's tab had no page title | The route had no title layout | `compress-photo/layout.tsx` |
 
 ### Open issues
 - Destructive confirmations (permanent delete, removing used media) use the native `confirm()` dialog. It works, but it doesn't match the app's modal styling.
@@ -345,13 +405,20 @@ All fixed and re-verified unless marked open.
   - browser encoders are less efficient than x264 or x265 at slow presets, and speed depends on hardware: about 0.7× to 1.5× real time at 720p here;
   - each result is held in memory until downloaded, so results over about 2 GB may fail. Next step: stream to disk with the File System Access API;
   - HDR is not guaranteed to survive re-encoding (the page warns).
+- Compress Photo:
+  - Chrome can't encode AVIF, so AVIF photos are kept as they are, and AVIF isn't offered as an output there;
+  - Chrome's PNG and lossless WebP encoders favour speed over size. Re-saving a PNG rarely helps, and a chart's lossless WebP came out 22% larger than its PNG. An optimising encoder compiled to wasm (oxipng, or libwebp at a higher effort) would fix both;
+  - all camera details are removed, including the date taken. An option to keep the date, and nothing that identifies a place or device, is a possible addition;
+  - photos above 8 bits per channel are saved at 8;
+  - the quality targets and the fine-colour threshold were calibrated on 8 photos and 4 generated graphics. They need checking on more real photos, colourful scenes and real screenshots. ClearType text adds colour fringes, which will count as fine colour;
+  - GIF, animated images and HEIC are not supported, and the limit is 64 megapixels.
 - Turbopack scope hoisting is off for production builds (see the Mediabunny row above). Turn it back on once a Next upgrade handles import cycles that cross a merged module. To check: build, start, open the Video Editor and then Compress Video, and look for "Mediabunny was loaded twice" in the console.
 
 ---
 
 ## Next implementation tasks (in order)
 
-1. **Playwright tests** for the verified flows (create, edit, export photo; import, split, export video; Compress Video goals and "never bigger"; Product Studio batch; project trash and restore; API guards).
+1. **Playwright tests** for the verified flows (create, edit, export photo; import, split, export video; Compress Photo and Compress Video goals, fine colour and "never bigger"; Product Studio batch; project trash and restore; API guards).
 2. **Accounts**: apply `docs/schema.sql`, add sessions, and require a signed-in user on `/api/ai/*`. Log each call in `ai_requests` and enforce per-user quotas.
 3. **Cloud sync**: presigned uploads to a private bucket; sync projects and assets by `revision`.
 4. **Mask painting for generative edit** (object removal), using the mask parameter `/api/ai/edit` already accepts.
@@ -360,6 +427,7 @@ All fixed and re-verified unless marked open.
 7. Replace `confirm()` with the app's `Modal`. Add a CSP.
 8. Video: reverse, keyframes, image sequences. Then stabilisation.
 9. Compress Video: calibrate the quality levels on real phone footage, and stream large results to disk.
+10. Compress Photo: check the targets and fine-colour detection on more real photos and screenshots, and add an optimising PNG and lossless WebP encoder.
 
 ## Commands to continue
 

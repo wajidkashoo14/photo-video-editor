@@ -61,6 +61,27 @@ export function guardUnload(): () => void {
   };
 }
 
+/** Whether files can be saved straight into a folder the user picks (File System Access API, Chromium only). */
+export const hasFolderPicker = () => "showDirectoryPicker" in window;
+
+type FolderPicker = (options?: { mode?: "read" | "readwrite" }) => Promise<FileSystemDirectoryHandle>;
+
+/** Asks for a folder to save into, with write access, so the browser asks once. Null if the user cancels. */
+export async function pickFolder(): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    return await (window as unknown as { showDirectoryPicker: FolderPicker }).showDirectoryPicker({ mode: "readwrite" });
+  } catch {
+    return null; // dismissed
+  }
+}
+
+/** Writes a file into a picked folder, replacing any file with the same name. */
+export async function writeToFolder(dir: FileSystemDirectoryHandle, name: string, blob: Blob) {
+  const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  await w.write(blob);
+  await w.close();
+}
+
 export function makeCanvas(w: number, h: number): HTMLCanvasElement {
   const c = document.createElement("canvas");
   c.width = Math.max(1, Math.round(w));
