@@ -1,6 +1,6 @@
 /**
- * Page side of photo compression: the work runs in a worker (compress.worker.ts), one photo at a
- * time, so the page stays responsive during a batch.
+ * Page side of photo compression and conversion: the work runs in a worker (compress.worker.ts),
+ * one photo at a time, so the page stays responsive during a batch.
  */
 import { uid } from "@/lib/utils";
 import { unsupportedReason, type PhotoJob, type PhotoReply, type PhotoResult, type PhotoSettings } from "./compress";
@@ -10,7 +10,7 @@ export type PhotoOutcome = { type: "done"; result: PhotoResult } | { type: "kept
 
 let worker: Worker | null = null;
 
-/** Compresses one photo. Aborting stops the worker at once; the next call starts a fresh one. */
+/** Compresses or converts one photo. Aborting stops the worker at once; the next call starts a fresh one. */
 export function compressPhoto(file: Blob, settings: PhotoSettings, onProgress: (stage: string, f: number) => void, signal: AbortSignal): Promise<PhotoOutcome> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(new DOMException("Cancelled", "AbortError"));
@@ -63,15 +63,23 @@ export async function canWriteAvif() {
   }
 }
 
-/** Header details and a small thumbnail for the list. Throws a readable error for files that can't be compressed. */
-export async function previewPhoto(file: Blob): Promise<{ info: ImageInfo; thumb: string }> {
+/**
+ * Header details and a small thumbnail for the list. Throws a readable error for files that can't
+ * be used. The browser can't show HEIC, so a HEIC photo gets its thumbnail once it is converted.
+ */
+export async function previewPhoto(file: Blob, allowHeic: boolean): Promise<{ info: ImageInfo; thumb: string | null }> {
   const info = await inspectImage(new Uint8Array(await file.slice(0, 1 << 20).arrayBuffer()));
-  const unsupported = unsupportedReason(info);
+  const unsupported = unsupportedReason(info, allowHeic);
   if (unsupported) throw new Error(unsupported);
+  return { info, thumb: info.format === "heic" ? null : await thumbnail(file, info) };
+}
+
+/** A small preview of an image the browser can open, as a data URL. */
+export async function thumbnail(file: Blob, info?: Pick<ImageInfo, "width" | "height">): Promise<string> {
   const BOX = 160;
   const opts: ImageBitmapOptions = { imageOrientation: "from-image", resizeQuality: "medium" };
   // Only one side is given, so the browser keeps the proportions whichever way it applies rotation.
-  if (info.width && info.height) {
+  if (info?.width && info.height) {
     if (info.width >= info.height) opts.resizeWidth = Math.min(info.width, BOX);
     else opts.resizeHeight = Math.min(info.height, BOX);
   }
@@ -87,5 +95,5 @@ export async function previewPhoto(file: Blob): Promise<{ info: ImageInfo; thumb
   c.height = Math.max(1, Math.round(bitmap.height * k));
   c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
   bitmap.close();
-  return { info, thumb: c.toDataURL("image/webp", 0.8) };
+  return c.toDataURL("image/webp", 0.8);
 }

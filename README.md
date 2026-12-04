@@ -4,6 +4,7 @@ A browser-based studio for photos, video and product imagery:
 - a layered **Photo Editor** with GPU colour grading and looks;
 - a multitrack **Video Editor** with titles, subtitles, transitions and MP4/WebM export;
 - **Compress Photo** and **Compress Video**, which shrink files on-device with no visible loss, measure each result against the original, and never keep a bigger file;
+- **Convert Photo**, which changes photos to JPG, PNG or WebP on-device, iPhone HEIC included, at full quality, keeping the date and camera details if you want;
 - a batch **Product Studio** that cuts products out on-device and lays them out at marketplace sizes;
 - templates, a brand kit, and AI tools (on-device, plus an optional cloud provider).
 
@@ -62,7 +63,8 @@ Settings → **AI providers** shows which cloud capabilities the server has enab
 | Home | `/` | Start a photo or video, pick a social size preset, open recent projects |
 | Photo Editor | `/photo` | Layers, crop and straighten, 22 adjustments, 36 looks, text and shapes, masks, clone, AI tab, PNG/JPEG/WebP export |
 | Video Editor | `/video` | Multitrack timeline, trim and split, text presets, `.srt`/`.vtt` import, transitions, colour and LUTs, MP4/WebM export up to 4K |
-| Compress Photo | `/compress-photo` | Batch-shrink JPEG, PNG, WebP, AVIF and BMP photos: Visually lossless, Balanced, Smallest or a target size in kB; keep the format or convert to JPEG, WebP or PNG; an optional maximum size. Colour profiles (Display P3 included) and rotation are kept, camera details and location removed. Every pixel is checked against the original (SSIM), and Compare shows before and after |
+| Compress Photo | `/compress-photo` | Batch-shrink JPEG, PNG, WebP, AVIF, BMP and still GIF photos: Visually lossless, Balanced, Smallest or a target size in kB; keep the format or convert to JPEG, WebP or PNG; an optional maximum size. Colour profiles (Display P3 included) and rotation are kept, camera details and location removed. Every pixel is checked against the original (SSIM), and Compare shows before and after |
+| Convert Photo | `/convert-photo` | Batch-convert HEIC/HEIF (iPhone), JPEG, PNG, WebP, AVIF, BMP and still GIF photos to JPG, PNG or WebP. Maximum quality (default: JPEG at quality 100 with full colour detail, PNG and WebP lossless) or Visually lossless; an optional maximum size. Photo details: keep date and camera (location removed), keep everything, or remove all. Photos already in the chosen format are kept byte for byte, with only their details changed. Display P3 is kept; HDR is toned down to standard range. Every result is checked against the original, and Compare decodes HEIC originals for the before/after |
 | Compress Video | `/compress` | Batch-shrink videos: Visually lossless, Balanced, Smallest or a target size; H.264, HEVC, AV1 or VP9; audio copied when possible; an SSIM quality check and a before/after Compare |
 | Product Studio | `/product` | Batch cut-outs, marketplace presets, backdrops and shadows, download all or save to a folder |
 | AI Tools | `/ai` | On-device background removal; cloud text to image and generative edit (needs a key) |
@@ -161,7 +163,11 @@ To repeat them by hand:
 | Compress Photo, visually lossless | Compress Photo → add phone or camera JPEGs | Smaller JPEGs (here 8 to 39% smaller), each with "No visible difference expected", its SSIM and lowest areas; Compare at 100% shows no difference. As WebP they shrink further |
 | Compress Photo, screenshot | Format WebP → add a PNG screenshot with coloured text | "Saved without loss", "Identical: every pixel matches the original", about half the size. With JPEG instead: a smaller file and the warning "Small coloured text and lines look paler" |
 | Compress Photo, target size | Target size → 300 kB → add a large JPEG | At most 300,000 bytes, at full size when the quality allows; otherwise a smaller picture and a note saying so |
-| Compress Photo, unsupported files | Add a `.heic` file, a GIF and a text file | HEIC gets conversion advice, GIF is explained as unsupported, the text file is refused; nothing else in the batch is affected |
+| Compress Photo, unsupported files | Add a `.heic` file, an animated GIF and a text file | HEIC is refused with a pointer to Convert Photo, the animated GIF is explained as unsupported, the text file is refused; nothing else in the batch is affected. A still GIF is accepted and becomes a PNG |
+| Convert Photo, iPhone HEIC | Convert Photo → JPG, Maximum, Keep date and camera → add HEIC photos | JPEGs at quality 100 with "No visible difference expected" (SSIM about 0.999), upright, with "Date and camera details kept; the location was removed". Compare shows "Decoding the original for comparison", then both sides |
+| Convert Photo, already that format | JPG → add a JPEG with location and rotation in its EXIF | "Already JPEG, so the original was kept"; the picture data is byte for byte the original's, the photo still opens upright, and the location, thumbnail, XMP and IPTC are gone |
+| Convert Photo, photo details | Repeat with Keep everything, then Remove all | The location is kept, then every detail is removed (a kept original keeps only its rotation tag) |
+| Convert Photo, HDR | Add an HDR (PQ) HEIC | A "Converting HDR to standard range" stage, a natural-looking result, and notes on HDR, wide gamut and 8 bits |
 | Product Studio | Add two product photos, choose Amazon, Download all | Two 2000×2000 JPEGs on pure white; product colours unchanged; no specks |
 | Trash | My Projects → Move to trash → Trash tab → Restore, then Delete permanently | The project returns, then is gone together with its media |
 | Brand logo | Brand Kit → Upload logo (an SVG is refused) → Photo Editor → Brand logo | The logo appears as a new layer |
@@ -220,6 +226,8 @@ The cloud AI routes check the request origin and rate-limit by IP, but **there a
 
 `@imgly/background-removal`, which powers on-device segmentation, is licensed **AGPL-3.0**. If you distribute this app as closed source, get IMG.LY's commercial licence or replace the model.
 
+`libheif-js` (libheif and libde265 compiled to WebAssembly), which decodes HEIC photos in Convert Photo, is licensed **LGPL-3.0**. It is bundled as its own script of about 2 MB, loaded only when a HEIC photo is added. If you distribute the app, follow the LGPL's terms for it: include its licence and make its source available (for example, a link to its repository at the version used).
+
 Fonts uploaded to the Brand Kit must be licensed for your use.
 
 ## Tech stack
@@ -227,4 +235,5 @@ Fonts uploaded to the Brand Kit must be licensed for your use.
 - Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS 4.
 - Zustand for state, and zod for validation in the API routes.
 - Mediabunny (WebCodecs) for video, and `@imgly/background-removal` (ONNX Runtime Web, in a Web Worker) for segmentation.
+- `libheif-js` (WebAssembly) for HEIC decoding; JPEG, PNG and WebP are encoded by the browser. The EXIF editing and file-format readers are custom.
 - The photo engine is custom: Canvas 2D for compositing and WebGL2 for colour.

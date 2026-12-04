@@ -1,22 +1,28 @@
 /**
- * Photo compression engine. A classic worker: Turbopack loads worker chunks with importScripts,
- * so `{ type: "module" }` would break it.
+ * Photo compression and conversion engine. A classic worker: Turbopack loads worker chunks with
+ * importScripts, so `{ type: "module" }` would break it.
  *
- * 1. Read the header: the real format, colour profile and metadata.
- * 2. Decode with the browser's colour management into a canvas in sRGB, or in Display P3 when the
- *    profile is wider, so wide-gamut colours survive. EXIF rotation is applied to the pixels.
- * 3. Find the lowest encoder quality that meets the goal (SSIM on luma and colour), searching on
- *    the whole picture when it is small, or on 16 tiles that span its detail range when it is large.
+ * 1. Read the header: the real format, colour profile and metadata. (Convert Photo: a file already
+ *    in the chosen format is kept as it is, with only its details changed.)
+ * 2. Decode with the browser's colour management (HEIC with libheif first: see heic.ts) into a
+ *    canvas in sRGB, or in Display P3 when the profile is wider, so wide-gamut colours survive.
+ *    EXIF rotation is applied to the pixels.
+ * 3. Maximum quality encodes once. Otherwise, find the lowest encoder quality that meets the goal
+ *    (SSIM on luma and colour), searching on the whole picture when it is small, or on 16 tiles
+ *    that span its detail range when it is large.
  * 4. Encode the whole picture and measure it against the original, raising the quality while it
  *    falls short. With a size limit, lower the quality, then the size, until the file fits.
+ * 5. Write the chosen photo details (EXIF) into the file: see exif.ts.
  *
  * JPEG and lossy WebP keep one colour per 2×2 pixels, which turns small coloured text and thin
  * lines paler while SSIM barely moves. Pictures with such detail are found in step 2 and, as WebP
  * with no visible loss allowed, saved without loss; otherwise the result carries a warning.
  */
 import { ssimInto, ssimTotals, summarize, type SsimOptions } from "@/lib/quality";
-import { GOAL_TARGETS, MAX_PIXELS, formatSpec, outputFormat, unsupportedReason, type PhotoJob, type PhotoReply, type PhotoResult, type PhotoSettings } from "./compress";
-import { FORMAT_NAMES, describeProfile, inspectImage } from "./format";
+import { GOAL_TARGETS, MAX_PIXELS, formatSpec, outputFormat, unsupportedReason, type PhotoFormat, type PhotoJob, type PhotoReply, type PhotoResult, type PhotoSettings } from "./compress";
+import { cleanExif, exifFits, orientationExif, readExif, setExif, type CleanExif } from "./exif";
+import { FORMAT_NAMES, describeProfile, inspectImage, type ImageInfo } from "./format";
+import { heicBitmap } from "./heic";
 
 type Ctx = OffscreenCanvasRenderingContext2D;
 type Space = PredefinedColorSpace;
@@ -303,31 +309,98 @@ async function measure(src: Ctx, blob: Blob, space: Space, opaque: boolean, opts
   }
 }
 
+/** Names of colour spaces given as code points (ITU-T H.273 primaries). */
+const PRIMARIES: Record<number, string> = { 9: "Rec. 2020", 11: "DCI-P3", 12: "Display P3" };
+
+/** What the result says about the photo's details (EXIF and XMP). */
+function detailsNote(s: PhotoSettings, info: ImageInfo, kept: CleanExif | null, format: PhotoFormat): string | null {
+  if (!info.metadata) return null;
+  if (s.details === "none") return "Camera details and location were removed.";
+  const xmp = info.xmp ? " XMP and IPTC details, such as ratings, keywords or edits, aren't carried over." : "";
+  if (!kept) {
+    if (format === "avif") return "Photo details were left out: they can't be written into AVIF files here.";
+    return info.exif ? `This photo's details couldn't be carried over, so they were left out.${xmp}` : `Photo details were left out: this photo keeps them only as XMP or IPTC, which isn't carried over.`;
+  }
+  if (s.details === "all") return `Photo details kept${kept.location ? ", including the location" : ""}.${xmp}`;
+  return `Date and camera details kept${kept.location ? "; the location was removed" : ""}.${xmp}`;
+}
+
+/**
+ * Convert Photo, for a file already in the chosen format: the original is kept, since a new encode
+ * could only lose quality. Its details are replaced as chosen, leaving the picture's bytes untouched.
+ * Null when that can't be done, and the photo is converted instead: AVIF files aren't edited here,
+ * and an EXIF block that can't be read can't be cleaned without losing the rotation it holds.
+ */
+async function keepAsIs(file: Blob, info: ImageInfo, format: PhotoFormat, exif: Uint8Array | null, s: PhotoSettings): Promise<Omit<PhotoResult, "seconds"> | null> {
+  const notes = [`Already ${formatSpec(format).label}, so the original was kept: converting it again could only lose quality.`];
+  let blob: Blob = file;
+  if (info.metadata && s.details !== "all") {
+    // The pixels aren't turned upright here, so the Orientation tag must stay.
+    const cleaned = exif ? cleanExif(exif, { keepLocation: false, upright: false }) : null;
+    if (format === "avif" || (info.exif && !cleaned)) return null;
+    const safe = s.details === "safe" && cleaned && exifFits(format, cleaned.tiff) ? cleaned : null;
+    const orientation = cleaned?.orientation ?? 1;
+    blob = setExif(new Uint8Array(await file.arrayBuffer()), format, safe?.tiff ?? (orientation !== 1 ? orientationExif(orientation) : null));
+    const note = detailsNote(s, info, safe, format);
+    if (note) notes.push(note);
+  } else if (info.metadata) notes.push("Its photo details are unchanged.");
+  const width = info.width ?? 0, height = info.height ?? 0;
+  return { blob, format, width, height, sourceWidth: width, sourceHeight: height, quality: null, unchanged: true, identical: true, ssim: { mean: 1, low: 1 }, overTarget: false, fineColour: false, notes };
+}
+
 async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: number) => void): Promise<Omit<PhotoResult, "seconds">> {
   say("Reading the file", 0);
-  // Everything the header reader needs sits near the start of the file.
-  const info = await inspectImage(new Uint8Array(await file.slice(0, 4 << 20).arrayBuffer()));
-  const unsupported = unsupportedReason(info);
+  // Everything the header reader needs sits near the start of the file, except for HEIC, which is
+  // decoded from all of it here, and GIF, whose frames are counted to tell a still from an animation.
+  let info = await inspectImage(new Uint8Array(await file.slice(0, 4 << 20).arrayBuffer()));
+  let whole: Uint8Array | null = null;
+  if (info.format === "heic" || (info.format === "gif" && file.size > 4 << 20)) {
+    whole = new Uint8Array(await file.arrayBuffer());
+    info = await inspectImage(whole);
+  }
+  const unsupported = unsupportedReason(info, true);
   if (unsupported || !info.format) throw new Error(unsupported ?? "This file can't be read.");
 
   const format = outputFormat(info.format, s.format);
   const spec = formatSpec(format);
+  const target = s.goal === "size" ? Math.max(1, s.targetKB) * 1000 : 0;
+  const shrinks = !!s.maxEdge && (info.width === null || Math.max(info.width, info.height ?? 0) > s.maxEdge);
+  // Photo details to carry over (or, for a kept original, its rotation): written in at the end.
+  const exif = info.exif && (s.details !== "none" || s.keepSameFormat) ? await readExif(file, info).catch(() => null) : null;
+  let resaved: string | null = null;
+  if (s.keepSameFormat && format === info.format && !shrinks) {
+    const original = await keepAsIs(file, info, format, exif, s);
+    if (original) return original;
+    resaved = `Already ${spec.label}, but saved again: its photo details couldn't be changed in the original file.`;
+  }
   if (format === "avif" && !(await avifSupported())) {
     if (s.format) throw new Error("This browser can't write AVIF files. Choose WebP or JPEG.");
     throw new Kept("AVIF is already one of the most compact formats, and this browser can't write it, so the original was kept. To convert it, choose WebP or JPEG.");
   }
-  const target = s.goal === "size" ? Math.max(1, s.targetKB) * 1000 : 0;
-  const shrinks = !!s.maxEdge && (info.width === null || Math.max(info.width, info.height ?? 0) > s.maxEdge);
   if (target && file.size <= target && format === info.format && !shrinks) {
     throw new Kept(`Already under ${s.targetKB.toLocaleString("en")} kB, so the original was kept.`);
   }
 
   say("Decoding", 0.02);
   let bitmap: ImageBitmap | null;
+  // A HEIC photo whose colours the browser converts, when its pixels are first read (see heic.ts).
+  let converts = false;
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: "from-image", colorSpaceConversion: "default" });
-  } catch {
+    if (whole && info.format === "heic") ({ bitmap, converts } = await heicBitmap(whole, info, MAX_PIXELS));
+    else bitmap = await createImageBitmap(file, { imageOrientation: "from-image", colorSpaceConversion: "default" });
+  } catch (e) {
+    const text = e instanceof Error ? e.message : "";
+    if (e instanceof RangeError || /alloc|memory/i.test(text)) throw e; // reported as a memory problem
+    if (info.format === "heic" && text && !(e instanceof WebAssembly.RuntimeError)) throw e;
     throw new Error(`This ${FORMAT_NAMES[info.format]} file could not be decoded. It may be damaged, or use a variant this browser can't open.`);
+  }
+  whole = null;
+  const outer = say;
+  if (info.format === "heic") {
+    // Decoding takes about a quarter of the time, and a colour conversion about half; the rest of
+    // the work shares what remains.
+    const from = converts ? 0.7 : 0.25;
+    say = (stage, f) => outer(stage, from + (1 - from) * f);
   }
   const sw = bitmap.width, sh = bitmap.height;
   let ctx: Ctx | null = null;
@@ -335,22 +408,35 @@ async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: nu
     // The header was checked already; this catches formats whose size the header reader can't see.
     if (sw * sh > MAX_PIXELS) throw new Error(`This photo has ${Math.round((sw * sh) / 1e6)} megapixels; the limit is ${MAX_PIXELS / 1e6}.`);
     const profile = info.icc ? describeProfile(info.icc) : null;
-    const space: Space = profile?.wide && p3Supported() ? "display-p3" : "srgb";
+    const wide = profile ? profile.wide : !!info.cicp && info.cicp.primaries !== 1 && info.cicp.primaries !== 2;
+    const space: Space = wide && p3Supported() ? "display-p3" : "srgb";
     let scale = s.maxEdge ? Math.min(1, s.maxEdge / Math.max(sw, sh)) : 1;
     const sized = (k: number) => ({ w: Math.max(1, Math.round(sw * k)), h: Math.max(1, Math.round(sh * k)) });
     let { w, h } = sized(scale);
+    const maximum = s.goal === "maximum";
 
-    say("Analysing the picture", 0.05);
+    // The browser decodes the picture, and converts its colours, when its pixels are first read: one
+    // is read here, so that the work happens under the stage that names it.
+    if (converts) outer(info.hdr ? "Converting HDR to standard range" : "Converting the colours", 0.25);
     ctx = paint(bitmap, w, h, space, !info.alpha, false);
+    ctx.getImageData(0, 0, 1, 1);
+    say("Analysing the picture", 0.05);
     // JPEG and lossy WebP keep one colour per 2×2 pixels. (Opacity-scaled colour reads the same over
     // any grey or white background, so the check holds when JPEG later fills transparency with white.)
-    const halfColour = format === "jpeg" || format === "webp";
-    const { transparent, tiles, fineColour } = analyse(ctx, w, h, info.alpha, spec.lossy && w * h > WHOLE, halfColour);
+    // At maximum quality, JPEG keeps colour at full resolution and WebP is lossless.
+    const halfColour = (format === "jpeg" || format === "webp") && !maximum;
+    const { transparent, tiles, fineColour } = analyse(ctx, w, h, info.alpha, spec.lossy && !maximum && w * h > WHOLE, halfColour);
     const matte = transparent && format === "jpeg";
     const opaque = !transparent || matte;
     if (info.alpha && opaque) {
-      // No transparency in use (or JPEG, which has none): an opaque canvas saves an alpha channel in PNG.
-      const next = paint(bitmap, w, h, space, true, matte);
+      // No transparency in use (or JPEG, which has none): an opaque canvas saves an alpha channel in
+      // PNG. Copied from the first canvas, so the picture isn't decoded and converted a second time.
+      const next = canvas(w, h, space, true);
+      if (matte) {
+        next.fillStyle = "#fff";
+        next.fillRect(0, 0, w, h);
+      }
+      next.drawImage(ctx.canvas, 0, 0);
       release(ctx);
       ctx = next;
     }
@@ -362,13 +448,15 @@ async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: nu
     const work = ctx;
     const check = (blob: Blob, from: number, to: number) => measure(work, blob, space, opaque, opts, (f) => say("Checking quality against the original", from + (to - from) * f));
 
-    const notes: string[] = [];
+    const notes: string[] = resaved ? [resaved] : [];
     if (matte) notes.push("Transparent areas were filled with white: JPEG can't store transparency.");
+    const source = profile?.name ?? (info.cicp && PRIMARIES[info.cicp.primaries]) ?? "the original colour space";
     if (profile?.space === "cmyk") notes.push(`Converted from CMYK to RGB${space === "display-p3" ? " (Display P3)" : ""}.`);
-    else if (space === "display-p3") notes.push(/p3/i.test(profile?.name ?? "") ? "Wide-gamut colours kept (Display P3)." : `Wide-gamut colours kept: converted from ${profile?.name ?? "the embedded profile"} to Display P3.`);
-    else if (profile?.wide) notes.push("This browser can't keep wide-gamut colours here, so they were converted to sRGB.");
+    else if (space === "display-p3") notes.push(profile?.p3 || /p3/i.test(source) ? "Wide-gamut colours kept (Display P3)." : `Wide-gamut colours kept: converted from ${source} to Display P3.`);
+    else if (wide) notes.push("This browser can't keep wide-gamut colours here, so they were converted to sRGB.");
+    if (info.hdr) notes.push("HDR photo converted to standard range: the brightest highlights are toned down, as most screens show them.");
+    if (info.gainMap) notes.push("The HDR gain map isn't kept: on HDR screens, highlights look as they do on standard screens.");
     if (info.bitDepth > 8) notes.push(`Saved at 8 bits per channel (the original has ${info.bitDepth}): the same on screen, with less room for heavy editing.`);
-    if (info.metadata) notes.push("Camera details and location were removed.");
 
     let blob: Blob;
     let quality: number | null = null;
@@ -385,6 +473,13 @@ async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: nu
       blob = exact;
       report = await check(blob, 0.5, 1);
       notes.push("Saved without loss: lossy WebP would make the small coloured text and lines paler.");
+    } else if (maximum) {
+      // The most the format keeps: PNG, and WebP at quality 100, are lossless; JPEG at 100 also
+      // keeps colour at full resolution.
+      say("Encoding", 0.3);
+      blob = await encode(ctx, spec.mime, spec.lossy ? 100 : undefined);
+      quality = spec.lossy && format !== "webp" ? 100 : null;
+      report = await check(blob, 0.5, 1);
     } else if (!spec.lossy) {
       say("Encoding", 0.3);
       blob = await encode(ctx, spec.mime);
@@ -401,7 +496,7 @@ async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: nu
       }
       report = await measure(ctx, blob, space, opaque, opts, (f) => say("Checking quality against the original", 0.7 + 0.3 * f));
     } else {
-      const goal = GOAL_TARGETS[s.goal === "size" ? "lossless" : s.goal];
+      const goal = GOAL_TARGETS[s.goal === "size" || s.goal === "maximum" ? "lossless" : s.goal];
       say("Finding the lowest quality that meets the goal", 0.1);
       const probe = makeProbe(ctx, w, h, tiles, space, opaque);
       let q: number;
@@ -478,10 +573,21 @@ async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: nu
         const why = `${format === "jpeg" ? "JPEG" : "Lossy WebP"} keeps colour at half resolution, so small coloured text and thin lines look paler.`;
         const fix = exact && target
           ? `Without loss this picture needs ${Math.ceil(exact.size / 1000).toLocaleString("en")} kB.`
+          : s.keepSameFormat ? "To keep them exact, choose Maximum quality."
           : format === "jpeg" ? "To keep them exact, choose PNG, or WebP with Visually lossless." : "To keep them exact, choose Visually lossless.";
         notes.push(`${why} ${fix}`);
       }
     }
+
+    // Photo details go into the finished file; the pixels were measured already.
+    let kept: CleanExif | null = null;
+    if (s.details !== "none" && exif && format !== "avif") {
+      kept = cleanExif(exif, { keepLocation: s.details === "all", upright: true, width: w, height: h });
+      if (kept && exifFits(format, kept.tiff)) blob = setExif(new Uint8Array(await blob.arrayBuffer()), format, kept.tiff);
+      else kept = null;
+    }
+    const details = detailsNote(s, info, kept, format);
+    if (details) notes.push(details);
 
     if (w !== sw || h !== sh) notes.unshift(`Resized from ${sw}×${sh}${fitted ? " to fit the target" : ""}.`);
     say("Done", 1);
@@ -493,6 +599,7 @@ async function compress(file: Blob, s: PhotoSettings, say: (stage: string, f: nu
       sourceWidth: sw,
       sourceHeight: sh,
       quality: quality === null ? null : quality / 100,
+      unchanged: false,
       identical: report.identical,
       ssim: { mean: report.mean, low: report.low },
       overTarget: !!target && blob.size > target,

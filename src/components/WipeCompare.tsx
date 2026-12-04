@@ -9,7 +9,7 @@ import { clamp, cn } from "@/lib/utils";
  * `before` and `after` fill the frame (canvases or images). At 100% every pixel is real, which is
  * where compression artefacts show first. `controls` adds inputs ahead of the divider slider.
  */
-export function WipeCompare({ w, h, before, after, busy, controls, checker }: { w: number; h: number; before: ReactNode; after: ReactNode; busy?: boolean; controls?: ReactNode; checker?: boolean }) {
+export function WipeCompare({ w, h, before, after, busy, controls, checker, labels = ["Original", "Compressed"] }: { w: number; h: number; before: ReactNode; after: ReactNode; busy?: boolean; controls?: ReactNode; checker?: boolean; labels?: [string, string] }) {
   const [wipe, setWipe] = useState(50);
   const [zoom, setZoom] = useState<"fit" | "full">("fit");
   const area = useRef<HTMLDivElement>(null);
@@ -38,8 +38,8 @@ export function WipeCompare({ w, h, before, after, busy, controls, checker }: { 
             <div className="pointer-events-none absolute inset-y-0 w-px bg-white shadow-[0_0_4px_rgba(0,0,0,0.8)]" style={{ left: `${wipe}%` }} />
           </div>
         </div>
-        <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/65 px-1.5 py-0.5 text-[11px] text-white">Original</span>
-        <span className="pointer-events-none absolute right-4 top-2 rounded bg-black/65 px-1.5 py-0.5 text-[11px] text-white">Compressed</span>
+        <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/65 px-1.5 py-0.5 text-[11px] text-white">{labels[0]}</span>
+        <span className="pointer-events-none absolute right-4 top-2 rounded bg-black/65 px-1.5 py-0.5 text-[11px] text-white">{labels[1]}</span>
         {busy && <span className="pointer-events-none absolute bottom-4 right-4 rounded bg-black/65 p-1"><Spinner size={14} /></span>}
       </div>
       <div className={cn("mt-3 grid gap-x-6 sm:items-end", controls ? "sm:grid-cols-[1fr_200px_auto]" : "sm:grid-cols-[minmax(0,260px)_auto]")}>

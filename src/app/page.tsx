@@ -1,6 +1,6 @@
 "use client";
 
-import { Clapperboard, Image as ImageIcon, ImageDown, Minimize2, Package, Sparkles } from "lucide-react";
+import { ArrowLeftRight, Clapperboard, Image as ImageIcon, ImageDown, Minimize2, Package, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { Page } from "@/components/AppShell";
 import { ProjectGrid, useNewProject } from "@/components/ProjectGrid";
@@ -16,6 +16,7 @@ export default function Home() {
   const links = [
     { title: "Product Studio", desc: "Batch cut-outs for marketplaces", icon: Package, href: "/product" },
     { title: "Compress Photo", desc: "Smaller photos, no visible loss", icon: ImageDown, href: "/compress-photo" },
+    { title: "Convert Photo", desc: "HEIC to JPG and more, full quality", icon: ArrowLeftRight, href: "/convert-photo" },
     { title: "Compress Video", desc: "Smaller videos, no visible loss", icon: Minimize2, href: "/compress" },
     { title: "AI Tools", desc: "Background removal and more", icon: Sparkles, href: "/ai" },
   ];

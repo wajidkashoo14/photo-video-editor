@@ -1,6 +1,6 @@
 "use client";
 
-import { Clapperboard, Download, FolderOpen, Home, Image as ImageIcon, ImageDown, LayoutTemplate, Minimize2, Package, Palette, Settings, Sparkles } from "lucide-react";
+import { ArrowLeftRight, Clapperboard, Download, FolderOpen, Home, Image as ImageIcon, ImageDown, LayoutTemplate, Minimize2, Package, Palette, Settings, Sparkles } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, type ReactNode } from "react";
@@ -14,6 +14,7 @@ const NAV = [
   { href: "/photo", label: "Photo Editor", icon: ImageIcon },
   { href: "/video", label: "Video Editor", icon: Clapperboard },
   { href: "/compress-photo", label: "Compress Photo", icon: ImageDown },
+  { href: "/convert-photo", label: "Convert Photo", icon: ArrowLeftRight },
   { href: "/compress", label: "Compress Video", icon: Minimize2 },
   { href: "/ai", label: "AI Tools", icon: Sparkles },
   { href: "/product", label: "Product Studio", icon: Package },

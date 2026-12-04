@@ -12,6 +12,7 @@
   "dependencies": {
     "@imgly/background-removal": "^1.7.0",
     "clsx": "^2.1.1",
+    "libheif-js": "^1.23.5",
     "lucide-react": "^1.73.0",
     "mediabunny": "^1.66.0",
     "next": "16.4.6",

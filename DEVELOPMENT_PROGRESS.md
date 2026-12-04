@@ -1,11 +1,11 @@
 # CreateStudio: development progress
 
-Last updated: 23 November 2026
+Last updated: 5 December 2026
 
 ## Where things stand
 
 The local-first product is built and has been checked in a real browser:
-- the Photo Editor, Video Editor, Compress Photo, Compress Video and Product Studio;
+- the Photo Editor, Video Editor, Compress Photo, Convert Photo, Compress Video and Product Studio;
 - AI Tools, Templates, Brand Kit, Projects, Export History and Settings.
 
 Everything runs in the browser. Projects and media are stored in IndexedDB. Video is encoded with WebCodecs. Background removal runs on-device. The server has one job: it holds the optional cloud AI key behind four API routes.
@@ -16,7 +16,7 @@ Accounts, a server database and cloud sync are **not built yet**. The target sch
 | --- | --- |
 | `npm run typecheck` | 0 errors |
 | `npm run lint` | 0 problems |
-| `npm run build` | passes; 13 static routes, 4 dynamic API routes |
+| `npm run build` | passes; 14 static routes, 4 dynamic API routes |
 | Automated test suite | none yet; see [Testing](README.md#testing) |
 
 The name "CreateStudio" comes from `NEXT_PUBLIC_APP_NAME` (default in `src/config/app.ts`), so the product can be renamed without code changes.
@@ -106,7 +106,8 @@ The name "CreateStudio" comes from `NEXT_PUBLIC_APP_NAME` (default in `src/confi
 ### Compress Photo (`/compress-photo`)
 Shrinks photos on the device with no visible loss, and proves it before you download. The work runs in a Web Worker (`src/lib/photo/compress.worker.ts`), one photo at a time, so the page stays responsive.
 - ✅ Batch queue, as in Compress Video: photos are read and compressed in list order, with progress, cancel, retry with the current settings, and remove. A summary line totals the saving.
-- ✅ The real format is read from the file's header, not its name: JPEG, PNG, WebP, AVIF or BMP. HEIC, found by name or by content, gets advice on converting it. GIFs, animated images and photos over 64 megapixels are refused with the reason.
+- ✅ The real format is read from the file's header, not its name: JPEG, PNG, WebP, AVIF, BMP or GIF. HEIC, found by name or by content, is refused with a pointer to Convert Photo. Animated GIFs and other animated images, and photos over 64 megapixels, are refused with the reason. A still GIF is accepted.
+- ✅ The batch, its rows, Compare and saving are shared with Convert Photo (`src/components/photo/PhotoBatch.tsx`); each page brings its settings and decides what to make of a result.
 - ✅ Goals. A search finds the lowest encoder quality that meets every target, measured with SSIM:
 
   | Goal | Luma, mean | Luma, lowest 5% of 32-px areas | Colour (half resolution), lowest 5% | Lowest quality used |
@@ -117,7 +118,7 @@ Shrinks photos on the device with no visible loss, and proves it before you down
 
   **Target size**, in kB of 1,000 bytes, takes the highest quality that fits, down to 50, then a smaller picture, for up to 4 rounds. If the photo already looks identical at a smaller size, the smaller file is used.
 - ✅ The search runs on the whole picture up to 1.6 megapixels. Larger pictures are searched on a mosaic of 16 tiles of 256 px, chosen across the picture's range of detail, with flat areas skipped. The result is then checked over every pixel of the full picture, in strips, and the quality is raised by 3 (up to twice) if any target is missed.
-- ✅ Output format: the original's by default (BMP becomes PNG), or JPEG, WebP or PNG. AVIF is offered only where the browser can encode it (Chrome can't). A lossless source converted to WebP also tries lossless WebP and keeps the smaller file.
+- ✅ Output format: the original's by default (BMP and GIF become PNG), or JPEG, WebP or PNG. AVIF is offered only where the browser can encode it (Chrome can't). A lossless source converted to WebP also tries lossless WebP and keeps the smaller file.
 - ✅ Small coloured text and lines (screenshots, charts, interfaces). JPEG and lossy WebP keep one colour per 2×2 pixels, which makes such detail paler while SSIM barely moves. Before encoding, the worker counts the 32-px areas where at least 5% of 2×2 blocks hold colour differing from the block's average by more than 32 per pixel. A picture with at least 3% of such areas has fine colour:
   - as WebP with Visually lossless, or with a target size that it fits, it is saved without loss;
   - otherwise the result says "Small coloured text and lines look paler", and how to keep them exact.
@@ -151,6 +152,39 @@ Shrinks photos on the device with no visible loss, and proves it before you down
   - Display P3 photo: the P3-only red stays (254, 0, 0), the profile is embedded, and no EXIF remains. A JPEG with EXIF orientation 6 came out upright at 1000×1600.
   - Each of these was refused with its message: HEIC by name, HEIC by content, a GIF and a text file.
   - Cancel worked; the leave warning was on while working and off afterwards; the Export History entry had the right name and size.
+  - Re-checked after the batch was shared with Convert Photo (5 December): a JPEG 70% smaller (quality 87, SSIM 0.986); a PNG photo kept with the WebP tip; a still GIF became an identical PNG, 88% smaller; an animated GIF and a HEIC were refused with their messages; a JPEG with EXIF orientation 6 came out upright with its details removed.
+
+### Convert Photo (`/convert-photo`)
+Changes photos to another format on the device without losing quality: above all iPhone HEIC to JPG, which most apps and websites still don't accept. It shares the batch, worker and quality check with Compress Photo.
+- ✅ Sources: HEIC/HEIF, JPEG, PNG, WebP, AVIF, BMP and still GIF, found by content. HEIC is accepted by name or type in the picker and by content in the worker.
+- ✅ Outputs: JPG (default), PNG, WebP, and AVIF where the browser can encode it (not Chrome). Files keep their names with the new extension; only characters file systems refuse are replaced.
+- ✅ Quality:
+  - **Maximum** (default): JPEG at quality 100, which Chrome writes with colour at full resolution (4:4:4); PNG and WebP lossless. One encode, still checked over every pixel;
+  - **Visually lossless**: the Compress Photo search and targets (SSIM 0.985 mean, 0.95 lowest areas). For pictures with small coloured details, the note points to Maximum.
+- ✅ **Already in that format**: the original is kept byte for byte, with only its details changed as chosen, since a new encode could only lose quality. A photo whose EXIF can't be read is saved again instead, with a note: removing unreadable details would also remove its rotation. A size limit always re-encodes.
+- ✅ **Photo details** (EXIF), written into JPEG (APP1), PNG (`eXIf` before the picture data) and WebP (`EXIF` chunk, with the VP8X flags and RIFF size updated):
+  - **Keep date and camera** (default): the GPS directory is emptied, the thumbnail removed;
+  - **Keep everything**: also the location;
+  - **Remove all**: nothing, except a kept original's rotation tag.
+  The block is edited in place, so maker notes stay valid. The rotation tag is reset once the pixels are upright, and the recorded pixel size updated. XMP and IPTC are never carried over: they can repeat the location in many forms.
+- ✅ HEIC decoding (`src/lib/photo/heic.ts`): libheif 1.23.5 compiled to WebAssembly (`libheif-js`, LGPL-3.0). Its 2 MB script loads only when a HEIC file arrives, and a new instance per photo lets its memory be reclaimed. The header reader (`format.ts`) finds the primary picture's size, rotation and crop, colour description (ICC or code points), bit depth, alpha, HDR gain map and Exif item.
+  - sRGB and Display P3 (iPhones and most phones) go straight to the canvas in that colour space: no conversion, so P3 colours are kept exactly.
+  - Any other profile, and HDR (PQ, HLG), becomes an uncompressed PNG carrying the profile (`iCCP`) or code points (`cICP`). The browser colour-manages it as it would on screen, which tone-maps HDR to standard range. Untagged, the same HDR photo comes out washed out.
+- ✅ Notes on the result: HDR toned down, gain map not kept, wide gamut kept or converted, 8 bits per channel, transparency filled with white for JPEG, which details were kept, and whether XMP or IPTC were left out.
+- ✅ Compare: the browser can't show HEIC, so a lossless copy of the original is decoded for the comparison, ahead of the queue.
+- ✅ Progress: the browser decodes, and converts colours, only when pixels are first read. So the worker reads one pixel right after drawing, and the work shows under its own stage ("Decoding", or "Converting HDR to standard range").
+- Verified outputs, on the production build in Chrome, with fixtures built from public HEIC samples. The fixtures added EXIF with camera, date, GPS, thumbnail and maker note, plus XMP and IPTC; HEIC variants with an Exif item and rotation, a Display P3 profile, P3 code points and BT.2020 PQ; a still and an animated GIF; and a BMP:
+  - **HEIC to JPG, Maximum**: 1280×854 in 0.5 s, SSIM 0.999 (lowest areas 0.998). As PNG, and as WebP (lossless), every pixel identical. A HEIC rotated 270° came out upright at 854×1280, with its rotation tag reset, pixel size updated, location removed and maker note kept;
+  - **Visually lossless**: the same HEIC as JPEG at quality 87, 48% smaller than the HEIC (SSIM 0.986); as WebP at quality 80, 62% smaller;
+  - **Kept originals**: a JPEG's picture data was byte for byte the original's, its rotation tag 6 kept, and its location, thumbnail, XMP and IPTC removed. With Remove all, only a 26-byte rotation tag remained. WebPs came back exactly as they were before details were added (271,072 and 1,305,920 bytes);
+  - details carried from JPEG, PNG (little-endian) and WebP sources into all three formats; **Keep everything** kept the GPS values;
+  - Display P3, by profile or by code points: "Wide-gamut colours kept (Display P3)", with the same pixel values as the original;
+  - **HDR**, 8256×5504 PQ: 42 s in all (decoding 8.5 s, the browser's tone mapping 28 s, encoding 3.7 s, checking 2.5 s), a 29 MB JPEG, SSIM 0.999. Mean colour (155, 162, 149) and median brightness 187, close to the same scene's SDR version (170, 173, 158; 192);
+  - the SDR version, also 45 megapixels: 10 s, 24 MB, SSIM 0.999;
+  - transparency: a transparent hole became white in JPEG, with the feathered edge blended as expected; lossless WebP kept the alpha; a fully opaque PNG with an alpha channel became WebP without one, every pixel identical;
+  - **Up to 1280 px** on a 2000×1500 JPEG: re-encoded at 1280×960; a JPEG already 1280 px long was still kept;
+  - a damaged EXIF (its first directory past the end) was saved again at quality 100 (SSIM 1.000) with no details, and the note said why;
+  - the animated GIF was refused; Compare decoded a HEIC original in 0.7 s; Export History listed each saved file under "Convert Photo".
 
 ### Compress Video (`/compress`)
 Shrinks existing videos on the device without changing what they look like, and proves it before you download.
@@ -293,8 +327,9 @@ Browser (Next.js 16 App Router, React 19, client components)
  │   │           Mediabunny + WebCodecs for frame-accurate export; OfflineAudioContext mix
  │   ├─ compress video: probe → plan (goal, codec, audio copy or encode) → Mediabunny conversion
  │   │           → SSIM check against the original; never keeps a bigger file
- │   │           photo, in a Web Worker: read the header → colour-managed decode (sRGB or Display P3)
- │   │           → quality search on sample tiles → encode → SSIM check over every pixel
+ │   │           photo, in a Web Worker: read the header → colour-managed decode (sRGB or Display P3;
+ │   │           HEIC through libheif wasm) → quality search on sample tiles, or Maximum → encode
+ │   │           → SSIM check over every pixel → write the chosen EXIF (Convert Photo)
  │   └─ product  ONNX segmentation (on-device, in a Web Worker) → alpha-only cut-out → despeckle → compose
  ├─ Storage      IndexedDB "createstudio" v1: projects | assets | exports | kv
  └─ fetch /api/ai/* ─────────────┐
@@ -326,12 +361,13 @@ src/
   app/
     layout.tsx, page.tsx (Home), globals.css
     photo/ video/                    editor routes (server pages wrapping client editors)
-    compress-photo/ compress/ product/ ai/ templates/ brand/ exports/ projects/ settings/   pages + title layouts
+    compress-photo/ convert-photo/ compress/ product/ ai/ templates/ brand/ exports/ projects/ settings/   pages + title layouts
     api/ai/{status,image,edit,transcribe}/route.ts                server AI endpoints
   components/
     AppShell.tsx  EditorTopBar.tsx  ProjectGrid.tsx  TextStyleEditor.tsx  ui.tsx
     WipeCompare.tsx                  before/after wipe shared by both compressors
     photo/  PhotoEditor.tsx  PhotoCanvas.tsx  Panels.tsx  ImageCompare.tsx
+            PhotoBatch.tsx           batch, rows and saving, shared by Compress Photo and Convert Photo
     video/  VideoEditor.tsx  Timeline.tsx  Inspector.tsx  FrameCompare.tsx
   config/app.ts                      name, upload limits, accepted types
   lib/
@@ -339,17 +375,19 @@ src/
     quality.ts                       SSIM, shared by Compress Photo and Compress Video
     adjustments.ts  gl/adjust.ts     colour model + WebGL2 renderer + .cube parser
     photo/  types.ts render.ts actions.ts create.ts
-            format.ts (header reader)  compress.ts  compressor.ts  compress.worker.ts   Compress Photo
+            format.ts (header reader)  compress.ts  compressor.ts  compress.worker.ts   Compress and Convert Photo
+            heic.ts (libheif decoding)  exif.ts (read, clean, write EXIF)  bytes.ts (byte helpers, CRC-32)
     video/  types.ts engine.ts player.ts media.ts export.ts subtitles.ts compress.ts
     ai/     server.ts (server-only adapter + guards)  local.ts (on-device AI)
             segment.worker.ts (background removal, off the main thread)
     product.ts                       cut-out, despeckle, composition
   stores/  photoStore.ts  videoStore.ts
+  types/libheif-js.d.ts              types for the libheif WebAssembly bundle
 docs/schema.sql                      planned PostgreSQL schema
 .env.example                         every supported environment variable
 ```
 
-About 10,600 lines of TypeScript and CSS.
+About 11,700 lines of TypeScript and CSS.
 
 ## Bugs found during development
 
@@ -385,6 +423,11 @@ All fixed and re-verified unless marked open.
 | A "No saving" result the same size as the original said "more than the original" | One wording for both cases | It says "the same as" when the sizes are equal |
 | Compress Video said "audio removed" for clips that never had audio | The label looked only at the result | It says "no audio" when the source had none |
 | Compress Photo's tab had no page title | The route had no title layout | `compress-photo/layout.tsx` |
+| Photo thumbnails in Compress Photo showed tiled 16-px copies of the picture | The checkerboard class's `background-size` is outside Tailwind's layers, so it beat `bg-cover` | The thumbnail is an `<img>` over the checkerboard |
+| Convert Photo dropped the details of JPEG and PNG originals ("couldn't be read") | The header reader recorded where the EXIF block is only for HEIC | It records it for JPEG, PNG and WebP too |
+| A photo kept as it was could lose its rotation when its EXIF couldn't be read | The unreadable block was removed whole, rotation tag included | Such a photo is saved again instead, upright, with a note |
+| An HDR HEIC sat at "Encoding 48%" for half a minute | The browser decodes and tone-maps only when pixels are first read, which was the encode | One pixel is read right after drawing, under a "Converting HDR to standard range" stage |
+| Photos with an alpha channel but no transparency were decoded twice | The opaque copy was drawn again from the source bitmap, which the browser decodes lazily | The opaque copy is made from the first canvas |
 
 ### Open issues
 - Destructive confirmations (permanent delete, removing used media) use the native `confirm()` dialog. It works, but it doesn't match the app's modal styling.
@@ -408,10 +451,19 @@ All fixed and re-verified unless marked open.
 - Compress Photo:
   - Chrome can't encode AVIF, so AVIF photos are kept as they are, and AVIF isn't offered as an output there;
   - Chrome's PNG and lossless WebP encoders favour speed over size. Re-saving a PNG rarely helps, and a chart's lossless WebP came out 22% larger than its PNG. An optimising encoder compiled to wasm (oxipng, or libwebp at a higher effort) would fix both;
-  - all camera details are removed, including the date taken. An option to keep the date, and nothing that identifies a place or device, is a possible addition;
+  - all camera details are removed, including the date taken. Convert Photo's "Keep date and camera" could be offered here too;
   - photos above 8 bits per channel are saved at 8;
   - the quality targets and the fine-colour threshold were calibrated on 8 photos and 4 generated graphics. They need checking on more real photos, colourful scenes and real screenshots. ClearType text adds colour fringes, which will count as fine colour;
-  - GIF, animated images and HEIC are not supported, and the limit is 64 megapixels.
+  - animated images are not supported, HEIC goes through Convert Photo, and the limit is 64 megapixels.
+- Convert Photo:
+  - XMP and IPTC (ratings, keywords, captions, edit history) are not carried over, only EXIF. Carrying selected XMP fields, with the location removed, is possible;
+  - "Keep date and camera" keeps every camera tag, including serial numbers and the maker note, which can identify the device. "Remove all" is the choice for sharing publicly;
+  - AVIF output, where offered, can't carry photo details, and an AVIF kept as it is can't have its details changed (it is saved again instead);
+  - memory: libheif's heap grows to about 600 MB for a 45-megapixel HEIC (16 MB for 1.3 megapixels). On the 8 GB test machine, with 1.3 GB free, free memory fell to 253 MB during such a decode, with heavy paging. Decoding in a worker that is closed after each photo would free that memory at once;
+  - HDR (PQ, HLG) photos are tone-mapped by the browser at about 0.55 µs per pixel: about 28 s for 45 megapixels on the test machine, most of the 42 s total. The result is 8-bit standard range; the HDR gain maps of iPhone photos aren't applied (their base picture is standard range already);
+  - progress doesn't move while libheif decodes (5 to 11 s for 45 megapixels);
+  - at Maximum, JPEGs are large: a 45-megapixel photo makes a 24 to 30 MB file. Visually lossless is the choice for sharing;
+  - the HDR colour check used one public sample and test variants of it; HEICs from more phones and cameras (Samsung, Pixel, Canon HDR PQ) still need checking.
 - Turbopack scope hoisting is off for production builds (see the Mediabunny row above). Turn it back on once a Next upgrade handles import cycles that cross a merged module. To check: build, start, open the Video Editor and then Compress Video, and look for "Mediabunny was loaded twice" in the console.
 
 ---
@@ -428,6 +480,7 @@ All fixed and re-verified unless marked open.
 8. Video: reverse, keyframes, image sequences. Then stabilisation.
 9. Compress Video: calibrate the quality levels on real phone footage, and stream large results to disk.
 10. Compress Photo: check the targets and fine-colour detection on more real photos and screenshots, and add an optimising PNG and lossless WebP encoder.
+11. Convert Photo: decode HEIC in a worker closed after each photo, to free libheif's memory at once; test HEICs from more phones and cameras; consider carrying selected XMP fields.
 
 ## Commands to continue
 

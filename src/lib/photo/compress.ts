@@ -1,10 +1,13 @@
 /**
- * Photo compression: settings, goals and result types shared by the page and the worker
- * (compress.worker.ts), which does the work. Nothing here touches the DOM.
+ * Photo compression and conversion: settings, goals and result types shared by the Compress Photo
+ * and Convert Photo pages and the worker (compress.worker.ts), which does the work. Nothing here
+ * touches the DOM.
  */
 import type { ImageInfo, SourceFormat } from "./format";
 
-export type PhotoGoal = "lossless" | "balanced" | "smallest" | "size";
+export type PhotoGoal = "maximum" | "lossless" | "balanced" | "smallest" | "size";
+/** Photo details (EXIF) kept in the result: none; date and camera without the location; or all of it. */
+export type PhotoDetails = "none" | "safe" | "all";
 export type PhotoFormat = "jpeg" | "webp" | "png" | "avif";
 
 export interface PhotoSettings {
@@ -15,9 +18,24 @@ export interface PhotoSettings {
   format: PhotoFormat | null;
   /** Longest edge of the result in pixels; null keeps the original size. Never upscales. */
   maxEdge: number | null;
+  details: PhotoDetails;
+  /** Convert Photo: a file already in the chosen format is kept as it is (only its details change), unless it is resized. */
+  keepSameFormat: boolean;
 }
 
-export const DEFAULT_PHOTO_SETTINGS: PhotoSettings = { goal: "lossless", targetKB: 500, format: null, maxEdge: null };
+export const DEFAULT_PHOTO_SETTINGS: PhotoSettings = { goal: "lossless", targetKB: 500, format: null, maxEdge: null, details: "none", keepSameFormat: false };
+export const DEFAULT_CONVERT_SETTINGS: PhotoSettings = { goal: "maximum", targetKB: 500, format: "jpeg", maxEdge: null, details: "safe", keepSameFormat: true };
+
+export const CONVERT_QUALITY: { id: "maximum" | "lossless"; label: string; desc: string }[] = [
+  { id: "maximum", label: "Maximum", desc: "Everything the format can keep: JPEG at quality 100 with full colour detail; PNG and WebP without any loss. Largest files." },
+  { id: "lossless", label: "Visually lossless", desc: "No visible difference and much smaller files. Each photo is checked against the original." },
+];
+
+export const PHOTO_DETAILS: { id: PhotoDetails; label: string; desc: string }[] = [
+  { id: "safe", label: "Keep date and camera", desc: "When and how the photo was taken. The location is removed." },
+  { id: "all", label: "Keep everything", desc: "Including where the photo was taken, if it's recorded." },
+  { id: "none", label: "Remove all", desc: "No date, camera or location." },
+];
 
 export const PHOTO_GOALS: { id: PhotoGoal; label: string; desc: string }[] = [
   { id: "lossless", label: "Visually lossless", desc: "No visible difference. Big savings on phone and camera photos." },
@@ -33,7 +51,7 @@ export const PHOTO_GOALS: { id: PhotoGoal; label: string; desc: string }[] = [
  * uses, because SSIM barely registers faint banding in smooth gradients. The quality search picks
  * the smallest file that meets all four. Calibrated on real photos: see DEVELOPMENT_PROGRESS.md.
  */
-export const GOAL_TARGETS: Record<Exclude<PhotoGoal, "size">, { mean: number; low: number; color: number; floor: number }> = {
+export const GOAL_TARGETS: Record<"lossless" | "balanced" | "smallest", { mean: number; low: number; color: number; floor: number }> = {
   lossless: { mean: 0.985, low: 0.95, color: 0.85, floor: 80 },
   balanced: { mean: 0.97, low: 0.92, color: 0.8, floor: 65 },
   smallest: { mean: 0.95, low: 0.88, color: 0.75, floor: 45 },
@@ -51,14 +69,13 @@ export const formatSpec = (f: PhotoFormat) => PHOTO_FORMATS.find((x) => x.id ===
 /** Largest picture accepted, in pixels: two full copies are held in memory while working. */
 export const MAX_PIXELS = 64_000_000;
 
-export const HEIC_HELP = "HEIC photos can't be opened in this browser. Convert them to JPEG first; on an iPhone, Settings → Camera → Formats → Most Compatible saves new photos as JPEG.";
+export const HEIC_HELP = "HEIC photos can't be compressed here. Convert them to JPEG with Convert Photo first.";
 
-/** Why a file can't be compressed here, judged from its header, or null if it can. */
-export function unsupportedReason(info: ImageInfo): string | null {
-  if (!info.format) return "This file is not an image this tool can read. Use JPEG, PNG, WebP, AVIF or BMP.";
-  if (info.format === "heic") return HEIC_HELP;
-  if (info.format === "gif") return "GIF isn't supported: GIFs are usually animated, and only the first frame would be kept.";
-  if (info.animated) return "Animated images aren't supported: only the first frame would be kept.";
+/** Why a file can't be used here, judged from its header, or null if it can. HEIC is decoded only for Convert Photo. */
+export function unsupportedReason(info: ImageInfo, allowHeic = false): string | null {
+  if (!info.format) return `This file is not an image this tool can read. Use JPEG, PNG, WebP, AVIF, ${allowHeic ? "HEIC, " : ""}BMP or GIF.`;
+  if (info.format === "heic" && !allowHeic) return HEIC_HELP;
+  if (info.animated) return `Animated ${info.format === "gif" ? "GIFs" : "images"} aren't supported: only the first frame would be kept.`;
   const px = (info.width ?? 0) * (info.height ?? 0);
   if (px > MAX_PIXELS) return `This photo has ${Math.round(px / 1e6)} megapixels; the limit is ${MAX_PIXELS / 1e6}.`;
   return null;
@@ -85,6 +102,8 @@ export interface PhotoResult {
   sourceHeight: number;
   /** Encoder quality from 0 to 1, or null for a lossless encode. */
   quality: number | null;
+  /** The original file was kept as it was (already in the chosen format); only its details may differ. */
+  unchanged: boolean;
   /** Every pixel of the result matches the original (after any resize). */
   identical: boolean;
   /** Measured against the original over the whole picture. */
